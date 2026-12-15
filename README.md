@@ -16,7 +16,7 @@ Todo o experimento — da cópia dos vídeos e análise exploratória até o tre
 6. [Arquiteturas de Redes Utilizadas](#6-arquiteturas-de-redes-utilizadas)
 7. [Treinamento e Validação Comparativa](#7-treinamento-e-validação-comparativa)
 8. [Resultados e Gráficos Obtidos](#8-resultados-e-gráficos-obtidos)
-9. [Inferência em Vídeos Personalizados Novos e Diagnóstico de Domain Shift](#9-inferência-em-vídeos-personalizados-novos-e-diagnóstico-de-domain-shift)
+9. [Inferência em Vídeos Personalizados e Diagnóstico de Domain Shift](#9-inferência-em-vídeos-personalizados-e-diagnóstico-de-domain-shift)
 10. [Estrutura do Repositório e Execução](#10-estrutura-do-repositório-e-execução)
 11. [Principais Aprendizados e Próximos Passos](#11-principais-aprendizados-e-próximos-passos)
 12. [Referências](#12-referências)
@@ -34,7 +34,7 @@ flowchart LR
     C --> D["Passos 3-4: Data Augmentation<br/>(apenas treino) +<br/>Interpolação Temporal (T=45)"]
     D --> E["Passos 5-6: Treinamento<br/>BiLSTM / BiGRU / Transformer"]
     E --> F["Passo 7: Curvas, Teste<br/>e Matrizes de Confusão"]
-    F --> G["Inferência em Vídeos Novos<br/>+ Diagnóstico de Domain Shift"]
+    F --> G["Inferência em Vídeos<br/>Personalizados + Domain Shift"]
 ```
 
 ### Resumo dos Passos do Pipeline
@@ -48,7 +48,7 @@ flowchart LR
 | **Passo 5 — Definição das Arquiteturas** | Implementação em PyTorch das redes **BiLSTM**, **BiGRU** e **Transformer** (com token `[CLS]` e *Positional Encoding* senoidal). |
 | **Passo 6 — Treinamento e Validação** | Treinamento comparativo com `AdamW`, `CrossEntropyLoss` com *label smoothing*, `CosineAnnealingLR`, *gradient clipping* e *Early Stopping* salvando os melhores checkpoints. |
 | **Passo 7 — Avaliação no Teste** | Geração das curvas de perda e acurácia, relatórios de classificação (*precision*, *recall*, *F1-score*) e matrizes de confusão no conjunto de teste. |
-| **Inferência e Diagnóstico em Vídeos Novos** | Testes em vídeos externos e gravações próprias, análise de *domain shift*, mitigação do desvio facial (*inferência sem rosto*), análise de janela ativa e tratamento de vídeos espelhados. |
+| **Inferência em Vídeos Personalizados** | Teste dos 5 vídeos próprios com janela ativa e bloco facial zerado, com análise de acertos, erros e confiança por classe. |
 
 ---
 
@@ -244,79 +244,50 @@ O **Transformer** superou as redes recorrentes por uma margem expressiva (**+12,
 
 ---
 
-## 9. Inferência em Vídeos Personalizados Novos e Diagnóstico de Domain Shift
+## 9. Inferência em Vídeos Personalizados e Diagnóstico de Domain Shift
 
-Para avaliar o comportamento do pipeline no **mundo real** (fora das condições controladas de estúdio do MINDS-LIBRAS), foram testados vídeos coletados externamente e gravações próprias.
+Para avaliar o pipeline fora do estúdio, foram gravados **5 vídeos próprios**, um para cada sinal: **Espelho**, **Esquina**, **Filho**, **Sapo** e **Vontade**. As gravações usam webcam comum, enquadramento mais fechado, fundo doméstico e iluminação irregular — condições deliberadamente diferentes do MINDS-LIBRAS.
 
-### 9.1. Primeira Bateria: 9 Vídeos Externos Inéditos
+### 9.1. Protocolo de inferência
 
-Foram avaliados 9 vídeos inéditos — 8 pertencentes ao vocabulário (`video-acontecer.mp4`, `video-amarelo.mp4`, `aluno.mp4`, `vontade.mp4`, `filho.mp4`, `banheiro.mp4`, `barulho.mp4`, `ruim.mp4`) e 1 propositalmente fora do vocabulário (`video-oi.mp4`).
+A inferência reutiliza os checkpoints treinados no dataset, sem qualquer ajuste nos pesos:
 
-Na inferência direta original, a acurácia caiu drasticamente frente ao conjunto de teste:
-- **BiLSTM:** `1/8` (`video-acontecer.mp4`)
-- **BiGRU:** `1/8` (`vontade.mp4`)
-- **Transformer:** `3/8` (`video-acontecer.mp4`, `vontade.mp4`, `ruim.mp4`)
+- **Janela ativa:** o trecho do sinal é localizado pela velocidade dos pulsos e os frames ociosos são descartados antes da interpolação para `T = 45`. Em `Espelho`, a janela ativa ficou entre os frames `40` e `106`.
+- **Bloco facial zerado:** o `FaceLandmarker` detectou rosto em apenas **0,57%** dos frames de treino, então as 52 features faciais (`108:160`) chegaram quase sempre nulas ao modelo. Na inferência, essas colunas foram zeradas explicitamente para reproduzir a distribuição aprendida.
+- **Sem retreinamento:** o objetivo é medir a generalização real dos modelos, não adaptá-los aos vídeos.
 
-### 9.2. Diagnóstico Sistemático de Domain Shift
+### 9.2. Resultados reais
 
-Uma célula diagnóstica completa comparou os vídeos novos com o dataset de treino/validação/teste em 6 dimensões: metadados (resolução, FPS, duração), enquadramento (`ombro/altura`, posição e pulsos no quadro), taxa de detecção do MediaPipe, desvio estatístico (`|z|` médio por feature), tempo ocioso e testes de sensibilidade (recorte de trecho ativo e espelhamento horizontal).
+| Vídeo | Classe esperada | BiLSTM | BiGRU | Transformer |
+| :--- | :---: | :---: | :---: | :---: |
+| **Espelho** | Espelho | ✓ 94% | ✓ 92% | ✓ 95% |
+| **Esquina** | Esquina | ✓ 90% | ✓ 94% | ✗ 56% |
+| **Filho** | Filho | ✗ 94% (Medo) | ✗ 91% (Medo) | ✗ 91% (Medo) |
+| **Sapo** | Sapo | ✓ 95% | ✓ 81% | ✓ 96% |
+| **Vontade** | Vontade | ✓ 93% | ✗ 48% | ✓ 91% |
 
-#### Descoberta Principal: O Viés de Detecção Facial (`0,57%` vs. `79–100%`)
+`✓` = classe correta; `✗` = classe incorreta; o percentual é a confiança da predição. Em `Filho`, os três modelos previram **Medo**.
 
-![Taxa de detecção MediaPipe: treino vs. vídeos inéditos](assets/diagnostico_deteccao_mediapipe.png)
+**Acertos por modelo:** BiLSTM **4/5 (80%)**, BiGRU **3/5 (60%)** e Transformer **3/5 (60%)** — **10/15 predições corretas (66,7%)**. Por maioria simples dos três modelos, 4 dos 5 vídeos seriam classificados corretamente (80%).
 
-![Desvio de distribuição (|z| médio) vs. treino](assets/diagnostico_zscore_domain_shift.png)
+### 9.3. Leitura dos resultados
 
-- Nos vídeos do **treino** (MINDS-LIBRAS, enquadramento mais distante em 1080p), o `FaceLandmarker` detectou rosto em apenas **0,57% dos frames**. Na prática, as redes foram treinadas com as **52 features faciais quase sempre zeradas**.
-- Nos **vídeos novos** (enquadramento mais próximo do rosto), o rosto foi detectado em **79% a 100% dos frames** em 7 dos 9 vídeos. Isso introduziu valores não nulos nas 52 colunas faciais, elevando o desvio `|z|` médio de `0,55–0,99` (faixa de treino/val/teste) para **`2,67` a `3,26`** (quase 30% das features com $|z| > 3$).
-- **Confirmação direta:** os únicos dois vídeos novos com `|z|` dentro da distribuição do treino (`video-acontecer.mp4` com `|z| = 0,596` e `vontade.mp4` com `|z| = 0,563`) foram exatamente aqueles com **0% de detecção facial** — e ambos foram acertados pelo Transformer logo na primeira tentativa.
+- **Espelho e Sapo — o pipeline funciona quando o domínio se aproxima do treino.** Os três modelos acertaram, com confiança entre **81% e 96%**. São os vídeos com enquadramento e duração mais próximos do dataset.
+- **Filho — erro sistemático por semelhança entre sinais.** BiLSTM (94%), BiGRU (91%) e Transformer (91%) previram **Medo** com confiança alta. O problema não é incerteza do modelo, mas a proximidade visual entre os dois sinais (configuração de mão e trajetória). É o erro mais importante a tratar com dados.
+- **Esquina — o Transformer errou onde os recorrentes acertaram.** BiLSTM (90%) e BiGRU (94%) classificaram corretamente; o Transformer errou com **56%**, mostrando maior sensibilidade a enquadramento e fundo apesar do melhor desempenho no teste do dataset.
+- **Vontade — erro de baixa confiança.** BiLSTM (93%) e Transformer (91%) acertaram; a BiGRU errou com **48%**. O score baixo funciona como sinal de alerta: nesse caso, a predição não deveria ser aceita sem verificação.
 
-#### Outros Fatores de Domain Shift Observados
+### 9.4. Diagnóstico de domain shift
 
-![Posição normalizada dos pulsos: treino vs. vídeos novos](assets/diagnostico_posicao_pulsos.png)
+- **Rosto:** a discrepância entre treino (**0,57%** de detecção) e gravações fora do estúdio (onde o rosto é detectado com frequência) foi a principal fonte de desvio; zerar o bloco facial alinhou a entrada e foi condição para os resultados acima.
+- **Enquadramento e escala:** o plano fechado altera a razão ombro/altura e pode cortar os pulsos; a normalização pelos ombros ajuda, mas não elimina o problema.
+- **Duração e tempo ocioso:** gravações domésticas são mais longas e têm pausas; o recorte da janela ativa evita diluir o sinal na interpolação para 45 frames.
+- **Fundo e iluminação:** o fundo verde padronizado do dataset é substituído por paredes, móveis e luz doméstica; os keypoints reduzem o impacto, mas a detecção de mãos ainda varia.
+- **Sinais parecidos:** a confusão `Filho`/`Medo` não é *domain shift*, e sim limitação de representação — deve ser tratada com mais exemplos, features de configuração de mão ou *loss* contrastiva.
 
-![Comparativo de enquadramento: sinalizadores do dataset vs. vídeos inéditos](assets/diagnostico_enquadramento_comparativo.png)
+Os gráficos da bateria diagnóstica (detecção do MediaPipe, desvio `|z|`, posição dos pulsos e enquadramento) estão em `assets/diagnostico_*.png`.
 
-- **Enquadramento fechado e pulsos cortados:** em vídeos como `video-amarelo.mp4`, `video-oi.mp4` (0% dos pulsos no quadro) e `ruim.mp4` (6,7% dos pulsos no quadro), o plano muito próximo altera a escala (`ombro/altura` até `0,58` vs. `0,28–0,35` no dataset).
-- **Duração excessiva e tempo ocioso:** vídeos como `banheiro.mp4` (495 frames / 16,5 s), `filho.mp4` (432 frames / 14,4 s) e `aluno.mp4` (399 frames a 60 FPS) ultrapassam amplamente o máximo do treino (233 frames) e acumulam longos trechos parados que diluem o sinal ao interpolar para 45 frames.
-
-### 9.3. Mitigação Imediata: Inferência "Sem Rosto" (Zerando o Bloco Facial)
-
-Sem retreinar nenhum modelo, simplesmente zerar as colunas faciais (`108:160`) durante a inferência para alinhar a entrada à distribuição real do treino melhorou **todas as arquiteturas** nos 8 vídeos externos:
-
-| Modelo | Acertos (Original) | Acertos (Sem Rosto) | Ganho |
-| :--- | :---: | :---: | :---: |
-| **BiLSTM** | `1/8` (12,5%) | **`2/8`** (25,0%) | +1 acerto (`ruim.mp4` com 97%) |
-| **BiGRU** | `1/8` (12,5%) | **`3/8`** (37,5%) | +2 acertos (`video-amarelo.mp4` 84%, `ruim.mp4` 92%) |
-| **Transformer** | `3/8` (37,5%) | **`5/8`** (62,5%) | +2 acertos (`video-amarelo.mp4` 50%, `banheiro.mp4` 56%) |
-
-### 9.4. Inferência Autônoma em Vídeos Personalizados Gravados
-
-Com base nos achados do diagnóstico, foi criada uma célula autônoma de inferência sem rosto (`extract_frame_no_face`) com alertas de qualidade (duração e taxa de detecção), ensemble por **média das probabilidades** dos 3 modelos e visualização do esqueleto com **janela ativa do sinal** (baseada na velocidade dos pulsos).
-
-#### Teste 1 — Vídeo personalizado `espelho.mp4` (848×478, 30 FPS, 123 frames / 4,1 s)
-Detecção: Pose `100%` | Mão E `3%` | Mão D `52%` | Alguma Mão `55%` | Janela ativa estimada: frames `40` a `106`.
-
-| Modelo | Predição | Confiança | Rank da Classe Esperada (`Espelho`) |
-| :--- | :---: | :---: | :---: |
-| **BiLSTM** | `Espelho` | **94%** | **1º** |
-| **BiGRU** | `Espelho` | **92%** | **1º** |
-| **Transformer** | `Espelho` | **95%** | **1º** |
-| **Ensemble (Média)** | **`Espelho`** | **94%** | **1º** |
-
-Quando o vídeo personalizado respeita enquadramento, duração e orientação próximos aos do dataset e mantém o bloco facial zerado, **todos os modelos e o ensemble acertam em uníssono com >92% de confiança**.
-
-#### Teste 2 — Impacto do Espelhamento em Câmera Frontal (`vontade-eu.mp4`, 124 frames)
-
-Gravações feitas com câmera frontal (*selfie*) frequentemente invertem esquerda e direita. Testou-se a aplicação de **espelhamento de landmarks** (inversão do eixo $x$ + permutação simétrica dos índices esquerda $\leftrightarrow$ direita de mãos, pose e face) combinado ou não ao recorte do trecho ativo (*trim* para 110 frames):
-
-| Modelo | Original (`124 frames`) | Aparado (`110 frames`) | Espelhado (`124 frames`) | Aparado + Espelhado (`110 frames`) |
-| :--- | :--- | :--- | :--- | :--- |
-| **BiLSTM** | `America` (80,9%) — *rank 11* | `America` (80,7%) — *rank 11* | **`Vontade` (84,4%) — rank 1** | **`Vontade` (85,4%) — rank 1** |
-| **BiGRU** | `America` (30,6%) — *rank 4* | `Banheiro` (28,1%) — *rank 4* | **`Vontade` (92,1%) — rank 1** | **`Vontade` (89,2%) — rank 1** |
-| **Transformer** | `Banheiro` (84,3%) — *rank 18* | `Banheiro` (84,1%) — *rank 17* | `Medo` (30,9%) — *rank 6* | `Medo` (26,1%) — *rank 6* |
-
-No pipeline comparativo final (`run_mirroring_inference_pipeline`) sobre `vontade-eu.mp4`, `vontade.mp4`, `ruim.mp4` e `banheiro.mp4`, confirmou-se que o espelhamento corrige gravações invertidas (`vontade-eu.mp4`), enquanto degrada vídeos já gravados na orientação padrão do treino (`vontade.mp4`, `ruim.mp4`, `banheiro.mp4`) — evidenciando a importância de incluir espelhamento ou padronização de lateralidade na próxima iteração de treinamento.
+**Conclusão da bateria:** com janela ativa e bloco facial zerado, o pipeline classifica corretamente **4 dos 5 vídeos** por maioria simples dos modelos, mas ainda erra de forma concentrada em sinais visualmente parecidos e em casos de baixa confiança — apenas **10 das 15 predições individuais** (66,7%) estão corretas. Os resultados justificam as duas frentes de trabalho futuro: mais diversidade de gravação e tratamento explícito da confiança.
 
 ---
 
@@ -350,7 +321,8 @@ O notebook [`pipeline.ipynb`](pipeline.ipynb) foi desenvolvido para execução n
 ## 11. Principais Aprendizados e Próximos Passos
 
 - **Remover ou corrigir o bloco facial no retreinamento:** como o `FaceLandmarker` falhou em 99,4% dos frames do MINDS-LIBRAS, treinar diretamente com os **54 landmarks úteis** (42 mãos + 12 pose = 108 features) — ou utilizar um detector facial adequado para planos abertos — eliminará a principal fonte de *domain shift* observada.
-- **Incluir espelhamento e recorte temporal ativo no pipeline de treino:** adicionar *horizontal flip* (com permutação E↔D) e recorte automático da janela ativa por velocidade dos pulsos tende a aumentar a robustez para sinalizadores canhotos, câmeras frontais (*selfie*) e vídeos com longas pausas iniciais/finais.
+- **Atacar a confusão entre sinais parecidos:** `Filho` foi previsto como `Medo` pelos três modelos nos vídeos próprios; ampliar exemplos desses pares, adicionar features de configuração de mão e/ou *loss* contrastiva são caminhos para separar classes visualmente próximas.
+- **Padronizar enquadramento, lateralidade e janela ativa:** incluir *horizontal flip* (com permutação E↔D), variações de distância/ângulo e recorte automático da janela ativa no treinamento tende a aumentar a robustez para câmeras frontais (*selfie*), planos fechados e vídeos com pausas. Um limiar de confiança para rejeitar predições ambíguas — como `Vontade` na BiGRU (48%) — também deve entrar no produto.
 - **Expandir diversidade de sinalizadores e avaliar sinais contínuos:** ampliar o número de sinalizadores no treinamento (ou aplicar *cross-validation Leave-One-Signer-Out*) e evoluir o classificador de sinais isolados para reconhecimento contínuo via janelas deslizantes ou decodificação CTC.
 
 ---
